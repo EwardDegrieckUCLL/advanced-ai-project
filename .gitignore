@@ -1,0 +1,9 @@
+# Python environment
+.venv/
+__pycache__/
+
+# Jupyter autosaves
+.ipynb_checkpoints/
+
+# Data (public, regenerable, and too big for git)
+data/
