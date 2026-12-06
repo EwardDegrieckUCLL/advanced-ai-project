@@ -10,3 +10,4 @@ All use of generative AI (Claude, Opus 5.5) during this project, for the Contrib
 | 2026-12-05 | Final project plan (imitation → explainability → RL) | Planning only |
 | 2026-12-05 | Claude helps to structure the repo | Guidance only, own work; start with **empty repository**, from now on no copied code. |
 | 2026-12-05 | Claude helps to detect errors | **Claude will verify code integrity, but has no rights to change or add code**; every change is hand made by the (human) author! |
+| 2026-12-06           | Extract tracks to use for models                              | Claude double checks the track candidates to include in the final case and checks download script.                                                                                                                                 |
