@@ -12,6 +12,8 @@ Eward Degrieck (r0660467) · Advanced AI (distance learning) UCLL · exam date: 
 - Short overview of the 4 steps
 -->
 
+### Limitations
+
 ## 2. Data
 
 ### Source
@@ -22,16 +24,17 @@ VitalDB (Lee et al., 2022) contains 6,388 non-cardiac surgical cases from Seoul 
 
 Cases were first selected on track presence and clinical information, then on the downloaded track data during maintenance (incision to end of surgery):
 
-| Step | Cases |
+| Step/filter | Cases |
 | --- | --- |
 | All cases | 6,388 |
-| Required tracks (BIS, propofol target, remifentanil target, HR, arterial or cuff MAP) | 3,339 |
-| No continuous vasoactive or dexmedetomidine infusion | 3,182 |
-| General anaesthesia, elective surgery | 2,870 |
-| Propofol and remifentanil infused, propofol ≥ 20 min | 2,772 |
-| Volatile agents ≤ 3 min | 2,558 |
-| BIS available ≥ 80% of minutes | 2,500 |
-| Arterial line, or no cuff gap > 15 min | 2,482 (1,238 arterial line) |
+| Required tracks (BIS, propofol target, remifentanil target, HR, arterial or cuff MAP) | 3339 |
+| No continuous vasoactive or dexmedetomidine infusion | 3182 |
+| General anaesthesia, elective surgery | 2870 |
+| Propofol and remifentanil infused, propofol ≥ 20 min | 2772 |
+| Volatile agents ≤ 3 min | 2558 |
+| BIS available ≥ 80% of minutes | 2500 |
+| Adult patients | 2496 |
+| Arterial line, or no cuff gap > 15 min | 2479 (1237 arterial line) |
 
 ### Data collection
 
@@ -39,11 +42,19 @@ Cases were first selected on track presence and clinical information, then on th
 
 Because the monitor repeats the last cuff value, new cuff measurements were detected from value changes, and their age was added as an input (with a maximum of 15 min). Static inputs are age, sex, height, weight and a baseline MAP/HR before propofol started (available in 77% and 96% of cases, respectively). A countdown starting 15 min before the end of surgery mimics the surgeon's closing announcement. The end of the operation is added to the dataset.
 
-The primary prediction values are the propofol and remifentanil target concentration in the next minute. The secondary prediction are the future BIS values over 5, 10, and 15 minutes.
+One patient got dropped before data preprocessing because of early removal of the BIS sensor. The final dataset contains 347099 patient-minutes.
 
-The final dataset contains [X] patient-minutes.
+### Data preprocessing
+
+Data are preprocessed by one hot encoding categoric variables and standard scale continuous variables.
+
+## 3. Model & Methods
+
+### Models
 
 Model input includes data which is both clinically relevant and is a possible input or output parameter of the Python Anesthesia Simulator (PAS).
+
+The primary prediction values are the propofol and remifentanil target concentration in the next minute. The secondary prediction are the future BIS values over 5, 10, and 15 minutes.
 
 Models will be trained in order of complexity:
 
@@ -51,16 +62,8 @@ Models will be trained in order of complexity:
 | --- | --- |
 | Multivariate (linear) regression | Data at a given moment |
 | Classic machine learning | Data at a given moment |
-| Standard neural network | Data at a given moment |
+| Multilayer Perceptron | Data at a given moment |
 | Long Short-Term Memory | Sequential data from the past until moment of prediction |
-
-Data for classic machine learning are preprocessed by one hot encoding categoric variables and standardizing continuous variables.
-
-### Observations
-
-Anaesthesia start times are charted in the EMR at 5-minute intervals and precede the recording start in 92% of cases; propofol targets change only about [X] times per hour, which makes the persistence baseline strong.
-
-## 3. Model & Methods
 
 <!--
 - Step 1: persistence baseline, linear regression, MLP, LSTM
