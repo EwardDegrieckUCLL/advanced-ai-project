@@ -12,3 +12,4 @@ All use of generative AI (Claude, Opus 5.5) during this project, for the Contrib
 | 2026-12-05 | Claude helps to detect errors | **Claude will verify code integrity, but has no rights to change or add code**; every change is hand made by the (human) author! |
 | 2026-12-06 | Extract tracks to use for models | Claude double checks the track candidates to include in the final case and checks download script. |
 | 2026-12-07 | Data preprocessing | Claude checks the preprocessing files for any errors and gave a summary of points to improve. |
+| 2026-12-10 | Notebook 04: Model baselines | Claude helped to verify model development and checks the notebook code and conlusions. |

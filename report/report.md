@@ -46,7 +46,7 @@ One patient got dropped before data preprocessing because of early removal of th
 
 ### Data preprocessing
 
-Data are preprocessed by one hot encoding categoric variables and standard scale continuous variables.
+Data are preprocessed by standard scaling continuous variables.
 
 ## 3. Model & Methods
 
@@ -61,7 +61,6 @@ Models will be trained in order of complexity:
 | Model class | Input |
 | --- | --- |
 | Multivariate (linear) regression | Data at a given moment |
-| Classic machine learning | Data at a given moment |
 | Multilayer Perceptron | Data at a given moment |
 | Long Short-Term Memory | Sequential data from the past until moment of prediction |
 
