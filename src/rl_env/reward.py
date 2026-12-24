@@ -3,6 +3,8 @@
 # Rewards when between and including the low and high limits (= band)
 BIS_LO = 40.0
 BIS_HI = 60.0
+WAV_LO = 40.0
+WAV_HI = 60.0
 MAP_LO = 65.0
 MAP_HI = 95.0
 HR_LO = 35.0
@@ -10,6 +12,7 @@ HR_HIGH = 120.0
 
 # Outside band, each ... is a penalty of one
 BIS_SCALE = 5.0
+WAV_SCALE = 5.0
 MAP_SCALE = 5.0
 HR_SCALE = 3.0
 
@@ -33,7 +36,7 @@ def band_term(value, low, high, scale):
     return -min((value - high) / scale, 2.0)
 
 
-def step_reward(bis, map, hr, action, previous_action):
+def step_reward(bis, wav, map, hr, action, previous_action):
     # Both actions are length 3, in [0, 1]: propofol, remifentanil, norepinephrine.
     """Score the last BIS and MAP of the decision, plus the previous action applied.
 
@@ -54,6 +57,7 @@ def step_reward(bis, map, hr, action, previous_action):
     # Add band scores, then subtract the two costs. No failure penalty here.
     return (
         band_term(bis, BIS_LO, BIS_HI, BIS_SCALE)
+        + band_term(wav, WAV_LO, WAV_HI, WAV_SCALE)
         + band_term(map, MAP_LO, MAP_HI, MAP_SCALE)
         + band_term(hr, HR_LO, HR_HIGH)
         - DRUG_WEIGHT * drug_cost
