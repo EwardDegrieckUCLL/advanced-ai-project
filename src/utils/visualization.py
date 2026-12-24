@@ -1,4 +1,7 @@
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from AReS import Simulator
 
 from src.utils.units import mcgs_to_gamma, mgs_to_mgkgh
 
@@ -10,9 +13,16 @@ DRUG_COLORS = {
 
 OUTPUT_COLORS = {
     "bis": "#D67B25",
+    "wav": "#774516",
     "map": "#DB0000",
     "hr": "#23AE33",
 }
+
+
+def _results_to_dataframe(results: dict):
+    df = pd.DataFrame(results)
+    df["Time"] = pd.Series(range(len(df)), index=df.index)
+    return df
 
 
 def _check_events(df, events):
@@ -67,17 +77,18 @@ def _plot_panels(df, panels, figsize, events):
     return fig, axes
 
 
-def plot_rates(simulator, figsize=(9, 6), events=None):
+def plot_rates(simulator: Simulator, events=None, figsize=(9, 6)):
     """Plot propofol, remifentanil and norepinephrine rates over time.
 
     simulator: simulator.dataframe (needs Time, u_propo, u_remi, u_nore) and simulator.patient
     events: events: dict of {name: time in s} to mark with a vertical line
     """
-    df = simulator.dataframe
-    weight = simulator.patient.weight
+    results = simulator.get_patient_input_history()
+    df = _results_to_dataframe(results)
+    weight = simulator.get_patient_demographics()["weight"]
     panels = [
         (
-            mgs_to_mgkgh(df["u_propo"], weight),
+            mgs_to_mgkgh(df["u_prop"], weight),
             "Propofol\n(mg/kg/h)",
             DRUG_COLORS["ppf"],
             None,
@@ -98,21 +109,45 @@ def plot_rates(simulator, figsize=(9, 6), events=None):
     return _plot_panels(df, panels, figsize, events)
 
 
-def plot_outputs(simulator, figsize=(9, 6), events=None):
-    """Plot BIS, MAP and HR over time, with the BIS 40-60 target band, and the minimal MAP line.
+def plot_outputs(
+    simulator: Simulator,
+    events=None,
+    figsize=(12, 6),
+    random_noise: np.random.Generator | None = None,
+):
+    """Plot BIS, WAV, MAP and HR over time, with the BIS and WAV 40-60 target band, and the minimal MAP line.
 
-    simulator: simulator.dataframe (needs Time, BIS, MAP, HR) and simulator.patient
+    simulator: simulator results (BIS, WAV, MAP, HR)
     events: dict of {name: time in s} to mark with a vertical line
     """
-    df = simulator.dataframe
+    results = simulator.get_patient_state_history()
+    df = _results_to_dataframe(results)
+    if random_noise:
+        df = df.copy()
+        stds = {"BIS": 4, "WAV": 4, "MAP": 2.5, "HR": 1}
+        window = 5
+
+        for name, std in stds.items():
+            raw_noise = pd.Series(
+                random_noise.normal(loc=0, scale=std, size=len(df)), index=df.index
+            )
+            smooth_noise = raw_noise.rolling(
+                window=window, min_periods=1, center=True
+            ).mean()
+            smooth_noise *= np.sqrt(window)
+
+            df[name] = (df[name] + smooth_noise).clip(lower=0)
+
     panels = [
         (df["BIS"], "BIS", OUTPUT_COLORS["bis"], (0, 100)),
+        (df["WAV"], "WAV", OUTPUT_COLORS["wav"], (0, 100)),
         (df["MAP"], "MAP\n(mmHg)", OUTPUT_COLORS["map"], (40, None)),
         (df["HR"], "HR\n(beats/min)", OUTPUT_COLORS["hr"], (25, None)),
     ]
     fig, axes = _plot_panels(df, panels, figsize, events)
-    # BIS range
-    axes[0].axhspan(40, 60, color="0.93", zorder=0)
+    # BIS and WAV range
+    for ax in axes[:2]:
+        ax.axhspan(40, 60, color="0.93", zorder=0)
     # MAP minimum
-    axes[1].axhline(65, color="0.4", ls="--", lw=1)
+    axes[2].axhline(65, color="0.4", ls="--", lw=1)
     return fig, axes
