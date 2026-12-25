@@ -17,8 +17,8 @@ The project report and genAI logs are found within the [reports](/reports) folde
 
 In order to run the code, please follow these steps:
 
-| Order | Step | Action |
-| --- | --- | --- |
-| 1 | Create a virtual environment using Python 3.13 | `py -3.13 -m venv .venv` |
-| 2 | Install dependencies | `pip install -r requirements.txt` |
-| 3 | | |
+| Order | Step                                           | Action                            |
+| ----- | ---------------------------------------------- | --------------------------------- |
+| 1     | Create a virtual environment using Python 3.14 | `py -3.14 -m venv .venv`          |
+| 2     | Install dependencies                           | `pip install -r requirements.txt` |
+| 3     |                                                |                                   |
