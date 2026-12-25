@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 
 import numpy as np
-import python_anesthesia_simulator as pas
 from AReS import DisturbanceType, VolumeStatus
 
 
@@ -154,35 +153,3 @@ def add_noise(value, name, std, rng):
     if name.lower() in ("bis", "wav"):
         return min(100, result)
     return result
-
-
-def create(age, height, weight, sex, map_base, hr_base, co_base):
-    return pas.Patient(
-        patient_characteristic=[age, height, weight, sex],
-        map_base=map_base,
-        hr_base=hr_base,
-        co_base=co_base,
-    )
-
-
-# PAS
-def create_random(seed):
-    age = np.random.randrange(18, 70)
-    height = np.random.randrange(155, 195)
-    weight = height + np.random.randrange(-15, 25)
-    sex = np.random.randrange(0, 1)
-    map_base = np.random.randrange(55, 90)
-    hr_base = np.random.randrange(0, 1)
-    co_base = round(np.random.uniform(4, 8))
-
-    return pas.Patient(
-        patient_characteristic=[age, height, weight, sex],
-        map_base=map_base,
-        hr_base=hr_base,
-        co_base=co_base,
-    )
-
-
-def get_parameters(simulator):
-    df = simulator.dataframe
-    return {"bis": df["BIS"], "hr": df["HR"], "map": df["map"]}
