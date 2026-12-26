@@ -13,8 +13,8 @@ class AReSEnv(gym.Env):
         self,
         t_s=10,  # seconds
         patient_data: list[int] | None = None,  # list; height, weight, age, sex, BMI
-        intubation_start=180,  # seconds
-        surgery_start=180,  # seconds
+        intubation_start=180,  # seconds after sim start
+        surgery_start=360,  # seconds after sim start
         surgery_duration=45 * 60,  # seconds
         ppf_rate_max=20,  # mg/s, max rate incl. bolus
         ppf_mgkgh_treshold=15,  # mg/kg/h, max standard rate
@@ -23,6 +23,7 @@ class AReSEnv(gym.Env):
         nore_gamma_max=0.3,  # mcg/kg/min
         emergency_time_required=60,  # seconds
         render_mode: str | None = None,
+        output_noise: bool = True,
         random_seed: int | None = None,  # for reproducible simulations
     ):
         super().__init__()
@@ -38,7 +39,12 @@ class AReSEnv(gym.Env):
         # operation
         self.intubation_start = intubation_start
         self.surgery_start = surgery_start
+        self.real_surgery_start = None
         self.surgery_duration = surgery_duration
+        self.real_surgery_duration = None
+
+        # simulator
+        self.sim = None
 
         # drug rates
         self.ppf_rate_max = ppf_rate_max
@@ -47,12 +53,20 @@ class AReSEnv(gym.Env):
         self.rftn_gamma_treshold = rftn_gamma_treshold
         self.nore_gamma_max = nore_gamma_max
 
+        # initialize agent and environment variables
+        self._agent_action = np.array([0, 0, 0], dtype=np.float32)
+        self._patient_initial = np.array([0, 0, 0, 0], dtype=np.float32)
+        self._patient_current = np.array([0, 0, 0, 0], dtype=np.float32)
+        self._warning_times = np.array([-1, -1, -1, -1, -1], dtype=np.float32)
+
         # task termination
         self.emergency_time_required = emergency_time_required
 
         # options
         self.render_mode = render_mode
+        self.output_noise = output_noise
         self.random_seed = random_seed
+        self.rng = None
 
         # action space: 3D vector
         # [propofol, remifentanil, norepinephrine]
@@ -62,56 +76,119 @@ class AReSEnv(gym.Env):
         # current drug rates (3)
         # + initial patient state (4)
         # + current patient state (4)
-        # + time to expected intubation and surgery start (2)
-        # + time to expected next incision (1)
-        # + time to expected final suture (1)
-        # + time to expected surgery end (1)
+        # + time to expected intubation and surgery start (2), known
+        # + time to expected next incision (1), unkown beforehand
+        # + time to expected final suture (1), unkown beforehand
+        # + time to expected surgery end (1), unkown beforehand
         # = 16D vector
-        obs_low = np.array(
+        current_action = spaces.Box(low=0.0, high=1.0, shape=(3,), dtype=np.float32)
+        pat_state_low = np.array(
             [
-                0.0,  # propofol
-                0.0,  # remifentanil
-                0.0,  # norepinephrine
-                0.0,  # initial BIS
-                0.0,  # init WAV
-                0.0,  # init MAP
-                0.0,  # init HR
-                0.0,  # current BIS
-                0.0,  # current WAV
-                0.0,  # current MAP
-                0.0,  # current HR
-                -np.inf,  # expected time to intubation
-                -np.inf,  # ... surgery start
-                -np.inf,  # ... incision
-                -np.inf,  # ... final suture
-                -np.inf,  # ... surgery end
+                0.0,  # BIS
+                0.0,  # WAV
+                0.0,  # MAP
+                0.0,  # HR
             ],
             dtype=np.float32,
         )
-        obs_high = np.array(
+        pat_state_high = np.array(
             [
-                1.0,  # propofol
-                1.0,  # remifentanil
-                1.0,  # norepinephrine
-                100.0,  # initial BIS
-                100.0,  # init WAV
-                +np.inf,  # init MAP
-                +np.inf,  # init HR
-                100.0,  # current BIS
-                100.0,  # current WAV
-                +np.inf,  # current MAP
-                +np.inf,  # current HR
-                +np.inf,  # expected time to intubation
-                +np.inf,  # ... surgery start
-                +np.inf,  # ... incision
-                +np.inf,  # ... final suture
-                +np.inf,  # ... surgery end
+                100.0,  # BIS
+                100.0,  # WAV
+                +np.inf,  # MAP
+                +np.inf,  # HR
             ],
             dtype=np.float32,
         )
-        self.observation_space = spaces.Box(
-            low=obs_low, high=obs_high, dtype=np.float32
+        pat_state_initial = spaces.Box(
+            low=pat_state_low, high=pat_state_high, shape=(4,), dtype=np.float32
         )
+        pat_state_current = spaces.Box(
+            low=pat_state_low, high=pat_state_high, shape=(4,), dtype=np.float32
+        )
+        warning_times = spaces.Box(low=-1, high=1, shape=(5,), dtype=np.float32)
+        self.observation_space = spaces.Dict(
+            {
+                "agent": current_action,
+                "patient_initial": pat_state_initial,
+                "patient_current": pat_state_current,
+                "warning_times": warning_times,
+            }
+        )
+
+    def _build_stimuli(self):
+        if self.random_seed:
+            rng = np.random.default_rng(self.random_seed)
+        else:
+            rng = np.random.default_rng()
+
+        # intubation
+        start = samples.sample_time(self.intubation_start, std=15, rng=rng)
+        intubation, intubation_event = samples.sample_intubation(start, rng)
+        self.events = samples.merge_events(self.events, intubation_event)
+
+        # surgery
+        start = samples.sample_time(self.surgery_start, std=30, rng=rng)
+        self.real_surgery_start = start
+        duration = samples.sample_time(self.surgery_duration, std=180, rng=rng)
+        self.real_surgery_end = start + duration
+        surgery, surgery_events = samples.sample_surgical_stimuli(start, duration, rng)
+        self.events = samples.merge_events(self.events, surgery_events)
+
+        # all stimuli
+        stimuli = intubation | surgery
+        return stimuli
+
+    def _build_blood_losses(self):
+        if self.random_seed:
+            rng = np.random.default_rng(self.random_seed)
+        else:
+            rng = np.random.default_rng()
+
+        real_start = self.real_surgery_start
+        real_duration = self.real_surgery_duration
+
+        if real_start is None | real_duration is None:
+            raise ValueError("Surgery not generated yet!")
+
+        volume_status, volume_events = samples.sample_blood_losses(
+            real_start, real_duration, rng
+        )
+        self.events = samples.merge_events(self.events, volume_events)
+
+        return volume_status
+
+    def _generate_rng(self, seed):
+        if seed is not None:
+            return np.random.default_rng(seed)
+        return np.random.default_rng()
+
+    def reset(self, seed: int | None = None):
+        # initialize rng
+        if seed is None:
+            self.rng = self._generate_rng(self.random_seed)
+        else:
+            self.rng = self._generate_rng(seed)
+
+        # reset observation space
+        # reset agent actions
+
+        # build stimuli
+        # build blood losses
+
+        return None
+
+    def _get_obs(self):
+        return {
+            "agent": self._agent_action,
+            "patient_initial": self._patient_initial,
+            "patient_current": self._patient_current,
+            "warning_times": self._warning_times,
+        }
+
+    def _get_info(self):
+        """Compute auxiliary information for debugging."""
+        return None
 
     def _action_to_rates(self, action):
         a_ppf, a_rftn, a_nore = np.asarray(action, dtype=np.float32)
@@ -147,24 +224,3 @@ class AReSEnv(gym.Env):
         nore_rate = a_nore * nore_rate_max
 
         return ppf_rate, rftn_rate, nore_rate
-
-    def _build_stimuli(self):
-        if self.random_seed:
-            rng = np.random.default_rng(self.random_seed)
-        else:
-            rng = np.random.default_rng()
-
-        # intubation
-        start = samples.sample_time(self.intubation_start, std=15, rng=rng)
-        intubation, intubation_event = samples.sample_intubation(start, rng)
-        self.events = samples.merge_events(self.events, intubation_event)
-
-        # surgery
-        start = samples.sample_time(self.surgery_start, std=30, rng=rng)
-        duration = samples.sample_time(self.surgery_duration, std=180, rng=rng)
-        surgery, surgery_events = samples.sample_surgical_stimuli(start, duration, rng)
-        self.events = samples.merge_events(self.events, surgery_events)
-
-        # all stimuli
-        stimuli = intubation | surgery
-        return stimuli

@@ -128,7 +128,7 @@ def plot_outputs(
     df = _results_to_dataframe(results)
     if random_noise is not None:
         df = df.copy()
-        stds = {"BIS": 4, "WAV": 4, "MAP": 2.5, "HR": 1}
+        stds = {"BIS": 3, "WAV": 3, "MAP": 2.5, "HR": 1}
 
         for name, std in stds.items():
             df[name] = df[name].apply(add_noise, name=name, std=std, rng=random_noise)
