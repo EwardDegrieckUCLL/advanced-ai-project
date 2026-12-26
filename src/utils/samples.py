@@ -1,6 +1,6 @@
+from collections import defaultdict
 from dataclasses import dataclass
 
-import numpy as np
 from AReS import DisturbanceType, VolumeStatus
 
 
@@ -21,6 +21,18 @@ def sample_demographics(rng):
     return [height, weight, age, sex, bmi]
 
 
+def merge_events(events1, events2):
+    merged = defaultdict(list)
+    for events in (events1, events2):
+        for k, v in events.items():
+            merged[k].extend(v)
+    return merged
+
+
+def sample_time(time, std, rng):
+    return rng.normal(loc=time, std=std)
+
+
 def sample_intubation(start_intubation, rng):
     duration = rng.integers(30, 2.5 * 60)  # min 30 seconds, max 2.5 min
     severity = [
@@ -29,14 +41,15 @@ def sample_intubation(start_intubation, rng):
         rng.integers(20, 40),  # effect on MAP
     ]
     return {start_intubation: (DisturbanceType.INTUBATION, duration, severity)}, {
-        "Intubation": start_intubation
+        start_intubation: ["Intubation"]
     }
 
 
 def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
     surgery_end = surgery_start + surgery_duration
     stimuli = {}
-    surgery_events = {"Surgery done": surgery_end}
+    surgery_events = defaultdict(list)
+    surgery_events[surgery_end].append("Surgery done")
 
     amount_incisions = rng.integers(1, 4)  # max 3 incisions
 
@@ -55,7 +68,7 @@ def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
             suture_duration,
             suture_severity,
         )
-        surgery_events[f"Suture {amount_incisions - i}"] = suture_start
+        surgery_events[suture_start].append(f"Suture {amount_incisions - i}")
 
         cursor = suture_start
 
@@ -92,7 +105,7 @@ def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
             incision_duration,
             incision_severity,
         )
-        surgery_events[f"Incision {amount_incisions - i}"] = incision_start
+        surgery_events[incision_start].append(f"Incision {amount_incisions - i}")
         stimuli[manipulation_start] = (
             DisturbanceType.SKIN_MANIPULATION,
             manipulation_duration,
@@ -105,8 +118,8 @@ def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
 def sample_blood_loss_episode(rng):
     sv = round(rng.uniform(0.6, 0.9), 2)
     co = round(rng.uniform(0.7, 0.9), 2)
-    map_ratio = round(rng.uniform(0.7, 0.95), 2)
-    hr = round(rng.uniform(1.1, 1.5), 2)
+    map_ratio = round(rng.uniform(0.6, 0.9), 2)
+    hr = round(rng.uniform(1.15, 1.5), 2)
 
     return CustomVolumeStatus(value={"sv": sv, "co": co, "map": map_ratio, "hr": hr})
 
@@ -119,31 +132,32 @@ def sample_blood_losses(surgery_start, surgery_duration, rng):
     surgery_end = surgery_start + surgery_duration
     amount_blood_losses = rng.integers(1, 4)
     volume_status = {}
-    volume_events = {}
+    volume_events = defaultdict(list)
 
     cursor = surgery_end
     for i in range(amount_blood_losses):
         blood_loss = sample_blood_loss_episode(rng)
 
-        remainder_duration = cursor - surgery_start
-        remainder_half_time = int(surgery_start + remainder_duration / 2)
-
-        # leave at least other remaind half for other blood losses
-        blood_loss_start = rng.integers(remainder_half_time, cursor)
-        blood_loss_end = rng.integers(blood_loss_start + 1, cursor)
-
         if i == amount_blood_losses - 1:
-            blood_loss_start = rng.integers(
-                surgery_start, cursor - 60
-            )  # give at least one minute time left to give tranfusion
+            lower = surgery_start
+        else:
+            lower = int(
+                surgery_start + (cursor - surgery_start) / 2
+            )  # leave at least half of remainder for other blood losses
 
+        upper = cursor - 60  # leave at least a minute for transfusion
+
+        if upper <= lower:
+            break  # no room left for blood loss
+
+        blood_loss_start = rng.integers(lower, upper)
         blood_loss_end = rng.integers(blood_loss_start + 1, cursor)
         cursor = blood_loss_start
 
         volume_status[blood_loss_start] = blood_loss
-        volume_events["Blood loss"] = blood_loss_start
+        volume_events[blood_loss_start].append("Blood loss")
         volume_status[blood_loss_end] = give_transfusion()
-        volume_events["Transfusion"] = blood_loss_end
+        volume_events[blood_loss_end].append("Transfusion")
 
     return volume_status, volume_events
 
