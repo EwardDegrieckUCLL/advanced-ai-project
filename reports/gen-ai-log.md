@@ -16,3 +16,5 @@ All usage of generative AI (Claude, Opus 5.5) during this project is noted in th
 | 2026-12-16 | Notebook Neural networks | Claude helped to draft the outline and review of this notebook. |
 | 2026-12-21 | Reinitialize repository after final project scope adjustment | Check repository skeleton for a well organised project.</br>Check for naming conventions |
 | 2026-12-22 | Notebook: PAS exploration | Claude helped to guide me through the documentation of the Python Anesthesia Simulator |
+| 2026-12-25 | Claude help stops | Due to new relugation within Claude's policy, all biology related subjects are blocked. Anesthesia drug dosing is flagged as biology related. No more genAI code robustness guidance from now on. |
+| 2026-12-27 | RL reward check | Gemini reviews reward code and helps to guide reward balance check. |

@@ -22,9 +22,9 @@ def gamma_to_mcgs(gamma, weight):
     return mckgs * weight
 
 
-def time_to_steps(time, t_s=10):
+def time_to_steps(time, t_s):
     return int(time / t_s)
 
 
-def steps_to_time(steps, t_s=10):
+def steps_to_time(steps, t_s):
     return int(steps * t_s)
