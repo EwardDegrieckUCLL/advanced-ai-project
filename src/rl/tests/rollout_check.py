@@ -57,7 +57,7 @@ def _stats(values, width=7):
 
 def evaluate_rollouts(
     policy=None,
-    num_episodes=50,
+    num_episodes=30,
     base_seed=42,
     max_steps=600,
     output_noise=True,

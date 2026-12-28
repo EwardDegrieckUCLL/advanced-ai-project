@@ -28,7 +28,7 @@ class AReSEnv(gym.Env):
         patient_data: list[int] | None = None,  # list; height, weight, age, sex, BMI
         intubation_start=180,  # seconds after sim start
         surgery_start=360,  # seconds after sim start
-        surgery_duration=45 * 60,  # seconds
+        surgery_duration=35 * 60,  # seconds
         ppf_rate_max=20,  # mg/s, max rate incl. bolus
         ppf_mgkgh_treshold=15,  # mg/kg/h, max standard rate
         rftn_rate_max=10,  # mcg/s, max rate incl. bolus

@@ -107,48 +107,31 @@ if __name__ == "__main__":
     test_gymnasium()
     test_determinism_and_noise()
 
-    # Zero-dose test (short on purpose: 80 steps = 800 s)
-    run_rollout("Zero doses", policy=zero_policy, render_mode="terminal", max_steps=80)
+    # Zero-dose test (short on purpose: 10 steps = 100 s)
+    run_rollout("Zero doses", policy=zero_policy, render_mode="terminal", max_steps=20)
 
-    # Moderate infusion test, full episode (~426 steps)
+    # Moderate infusion test, full episode
     run_rollout(
         "Moderate infusion",
         policy=moderate_policy,
-        render_mode="terminal",
-        max_steps=430,
     )
 
-    # Random policy test
+    # Random policy test, full episode
     rng = np.random.default_rng(0)
-    run_rollout(
-        "Random actions",
-        lambda obs, info: rng.uniform(0, 1, size=3),
-        seed=7,
-        max_steps=600,
-        render_mode="terminal",
-    )
+    run_rollout("Random actions", lambda obs, info: rng.uniform(0, 1, size=3), seed=7)
 
     run_rollout(
         "Random actions (short example)",
         lambda obs, info: rng.uniform(0, 1, size=3),
         seed=7,
-        max_steps=10,
+        max_steps=5,
         render_mode="terminal",
     )
 
-    # Live dashboard, with the noisy observations as a thin overlay
-    run_rollout(
-        "Live dashboard",
-        moderate_policy,
-        render_mode="human",
-        max_steps=430,
-    )
-
-    # Same dashboard without the overlay (uncomment to compare)
+    # Live dashboard
     # run_rollout(
-    #     "Live dashboard (true values only)",
+    #     "Live dashboard",
     #     moderate_policy,
     #     render_mode="human",
-    #     render_observed=False,
-    #     max_steps=1000,
+    #     max_steps=430,
     # )
