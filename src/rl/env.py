@@ -6,6 +6,7 @@ from AReS import DoHMeasure, Interaction, Simulator, SimulatorMode
 from gymnasium import spaces
 
 from src.rl import rl_reward as reward_module
+from src.rl.render_tool import LiveHumanRenderer
 from src.utils import samples, units
 
 # age, weight, height
@@ -15,6 +16,7 @@ PAT_STD = np.array([20.0, 15.0, 15.0], dtype=np.float32)
 # BIS, WAV, MAP, HR
 OUTPUT_MEAN = np.array([50.0, 50.0, 75.0, 70.0], dtype=np.float32)
 OUTPUT_STD = np.array([20.0, 20.0, 15.0, 15.0], dtype=np.float32)
+NOISE_STD = {"bis": 2.0, "wav": 2.0, "map": 3.0, "hr": 1.0}
 
 
 class AReSEnv(gym.Env):
@@ -36,12 +38,15 @@ class AReSEnv(gym.Env):
         surgeon_warning_time=180,  # seconds
         surgeon_warning_error=120,  # seconds
         warning_memory_span=15 * 60,  # seconds
+        emergence_awake_steps=6,  # steps
         render_mode: str | None = None,
+        render_speed: float = 60.0,  # multiplier
+        render_observed: bool = True,
         output_noise: bool = True,
         random_seed: int | None = None,  # for reproducible simulations
     ):
         super().__init__()
-        self.t_s = t_s
+        self.t_s = int(t_s)
 
         # log events
         self.time = 0
@@ -77,7 +82,7 @@ class AReSEnv(gym.Env):
         self._agent_action = np.array(np.zeros(3), dtype=np.float32)
         self._patient_initial = np.array(np.zeros(4), dtype=np.float32)
         self._patient_current = np.array(np.zeros(4), dtype=np.float32)
-        self._patient_characteristics = np.array(np.zeros(4), dtype=np.float32)
+        self._patient_characteristics = np.array(np.zeros(5), dtype=np.float32)
         self._warning_values = np.array([0, 0, -1], dtype=np.float32)
 
         # surgeon warning (at least what he promised to do)
@@ -88,8 +93,25 @@ class AReSEnv(gym.Env):
         # warning memory time; max lead ahead as keep in memory
         self.warning_memory_span = warning_memory_span
 
+        # termination
+        self.emergence_awake_steps = emergence_awake_steps
+        self._awake_streak = None
+
         # options
         self.render_mode = render_mode
+        self.render_speed = render_speed
+        self.render_observed = render_observed
+        self._human_renderer = None
+        if self.render_mode == "human":
+            self._human_renderer = LiveHumanRenderer(
+                speed=self.render_speed, show_observed=self.render_observed
+            )
+        self._state_history: list[dict] = []
+        self._rate_history: list[dict] = []
+        self._last_rendered_time: int | None = None
+        self._printed_events: set[tuple[int, str]] = set()
+        self._last_telemetry_line: str | None = None
+
         self.output_noise = output_noise
         self.random_seed = random_seed
         if random_seed is not None:
@@ -105,29 +127,13 @@ class AReSEnv(gym.Env):
         # current drug rates (3)
         # + initial patient state (4)
         # + current patient state (4)
-        # + patient parameters (4)
+        # + patient parameters (5)
         # + time to expected intubation and surgery start (2)
         # + time to expected surgery end (1), unkown beforehand
         # = 14D vector
         current_action = spaces.Box(low=0.0, high=1.0, shape=(3,), dtype=np.float32)
-        pat_state_low = np.array(
-            [
-                -np.inf,  # BIS
-                -np.inf,  # WAV
-                -np.inf,  # MAP
-                -np.inf,  # HR
-            ],
-            dtype=np.float32,
-        )
-        pat_state_high = np.array(
-            [
-                np.inf,  # BIS
-                np.inf,  # WAV
-                np.inf,  # MAP
-                np.inf,  # HR
-            ],
-            dtype=np.float32,
-        )
+        pat_state_low = np.full(4, -1e4, dtype=np.float32)  # -inf
+        pat_state_high = np.full(4, 1e4, dtype=np.float32)  # +inf
         pat_state_initial = spaces.Box(
             low=pat_state_low, high=pat_state_high, shape=(4,), dtype=np.float32
         )
@@ -136,26 +142,28 @@ class AReSEnv(gym.Env):
         )
         pat_char_low = np.array(
             [
-                18.0,  # age
-                30.0,  # weight
                 130.0,  # height
-                0,  # sex
+                30.0,  # weight
+                18.0,  # age
+                0.0,  # sex
+                15.0,  # BMI
             ],
             dtype=np.float32,
         )
         pat_char_high = np.array(
             [
-                100.0,  # age
-                180.0,  # weight
                 210.0,  # height
-                1,  # sex
+                180.0,  # weight
+                100.0,  # age
+                1.0,  # sex
+                45.0,  # BMI
             ],
             dtype=np.float32,
         )
         pat_characteristics = spaces.Box(
             low=pat_char_low,
             high=pat_char_high,
-            shape=(4,),
+            shape=(5,),
             dtype=np.float32,
         )
         warning_values = spaces.Box(
@@ -208,7 +216,7 @@ class AReSEnv(gym.Env):
             raise ValueError("Surgery not generated yet!")
 
         volume_status, volume_events = samples.sample_blood_losses(
-            real_start, real_duration, self.rng
+            real_start, real_duration, self.rng, t_s=self.t_s
         )
         self.events = samples.merge_events(self.events, volume_events)
 
@@ -232,13 +240,29 @@ class AReSEnv(gym.Env):
             raise ValueError("Simulation not initiated yet!")
 
         # get real values
+        state = self._read_patient_state()
+        if self.output_noise:
+            state = self._add_noise(state)
+
         raw = np.asarray(
-            self._read_patient_state(),
+            state,
             dtype=np.float32,
         )
 
         # standard scale, for mean and std values, please see global variables
         return (raw - OUTPUT_MEAN) / OUTPUT_STD
+
+    def _add_noise(self, state):
+        """Add Gaussian measurement noise to [BIS, WAV, MAP, HR]."""
+        bis, wav, map_value, hr = state
+        values = {"bis": bis, "wav": wav, "map": map_value, "hr": hr}
+
+        for name, value in values.items():
+            # please see global variable
+            std = NOISE_STD[name]
+            values[name] = samples.add_noise(value, name, std, self.rng)
+
+        return values["bis"], values["wav"], values["map"], values["hr"]
 
     def _state_value_to_real_value(self, value):
         return (value * OUTPUT_STD) + OUTPUT_MEAN
@@ -258,9 +282,19 @@ class AReSEnv(gym.Env):
 
         # clear events
         self.events = defaultdict(list)
+        self._awake_streak = 0
 
         # reset agent actions
         self._agent_action = np.array(np.zeros(3), dtype=np.float32)
+
+        # rendering
+        self._last_rendered_event = None
+        self._state_history.clear()
+        self._rate_history.clear()
+        if self._human_renderer is not None:
+            self._human_renderer.reset()
+        self._printed_events.clear()
+        self._last_telemetry_line = None
 
         # build events
         stimuli = self._build_stimuli()
@@ -269,9 +303,12 @@ class AReSEnv(gym.Env):
         self.real_surgeon_warning = self._generate_real_warning_time()
         self.events[self.real_surgeon_warning].append("Surgeon announces end")
 
-        self.simulation_time = (
+        self.simulation_time = int(
             self.real_surgery_end + 20 * 60
         )  # allow up to 20 minutes of time for emergence
+        self.simulation_time -= (
+            self.simulation_time % self.t_s
+        )  # whole number of control steps
 
         # build patient
         if self._fixed_patient_data is None:
@@ -312,7 +349,7 @@ class AReSEnv(gym.Env):
         surgeon_warning_ahead = max(
             0,
             samples.sample_time(
-                mean=self.surgeon_warning_time,
+                self.surgeon_warning_time,
                 std=self.surgeon_warning_error,
                 rng=self.rng,
             ),
@@ -354,11 +391,11 @@ class AReSEnv(gym.Env):
 
     def _get_obs(self):
         return {
-            "agent": self._agent_action,
-            "patient_initial": self._patient_initial,
-            "patient_current": self._patient_current,
-            "patient_characteristics": self._patient_characteristics,
-            "warning_values": self._get_warning_values(),
+            "agent": self._agent_action.copy(),
+            "patient_initial": self._patient_initial.copy(),
+            "patient_current": self._patient_current.copy(),
+            "patient_characteristics": self._patient_characteristics.copy(),
+            "warning_values": self._warning_values.copy(),
         }
 
     def _get_info(self):
@@ -417,7 +454,9 @@ class AReSEnv(gym.Env):
     def _warning_value_to_time(self, value):
         if value == -1:
             return None
-        return value * self.warning_memory_span
+        clipped = float(np.clip(value, 1e-6, 1.0 - 1e-6))
+        delta = np.arctanh(2.0 * clipped - 1.0) / 3.0
+        return self.time + delta * self.warning_memory_span
 
     def _action_to_rates(self, action):
         a_ppf, a_rftn, a_nore = np.asarray(action, dtype=np.float32)
@@ -435,6 +474,7 @@ class AReSEnv(gym.Env):
         return ppf_rate, rftn_rate, nore_rate
 
     def _get_phase(self):
+        # surgery phase indicates reward for depth of anesthesia, which should indeed start after intubation already
         if self.time < self.intubation_start:
             return "induction"
         elif self.time < self.real_surgery_end:
@@ -484,6 +524,28 @@ class AReSEnv(gym.Env):
         raw_output = self._read_patient_state()
         self._log_output_events(raw_output, raw_output_prev)
 
+        # render
+        bis, wav, map_val, hr = raw_output
+        obs_bis, obs_wav, obs_map, obs_hr = self._state_value_to_real_value(
+            self._patient_current
+        )
+        self._state_history.append(
+            {
+                "Time": self.time,
+                "BIS": bis,
+                "WAV": wav,
+                "MAP": map_val,
+                "HR": hr,
+                "BIS_obs": int(obs_bis),
+                "WAV_obs": int(obs_wav),
+                "MAP_obs": int(obs_map),
+                "HR_obs": int(obs_hr),
+            }
+        )
+        self._rate_history.append(
+            {"Time": self.time, "u_prop": ppf, "u_remi": rftn, "u_nore": nore}
+        )
+
         # compute reward
         ppf_mgkgh_tresh, rftn_gamma_tresh, nore_gamma_tresh = tresholds
         treshold_rates = (
@@ -511,22 +573,34 @@ class AReSEnv(gym.Env):
         truncated = self.time >= self.simulation_time
 
         info = self._get_info()
-        if term_reason:
-            info["termination_reason"] = term_reason
-
-        # all current events
         if terminated or truncated:
+            reason = term_reason or ("truncated_max_time" if truncated else "ended")
+            info["termination_reason"] = reason
             info["events"] = dict(sorted(self.events.items()))
+
+            if self.render_mode == "human" and self._human_renderer is not None:
+                self._human_renderer.show_end_status(reason, phase)
+            elif self.render_mode == "terminal":
+                stamp = units.format_event_time(self.time)
+                print(f"  {stamp}: ended — {reason} (phase: {phase})")
 
         return self._get_obs(), reward, terminated, truncated, info
 
     def _log_drug_events(self, prev_rates, rates, pat_weight, tresholds):
         ppf_mgkgh_treshold, rftn_gamma_treshold, nore_gamma_treshold = tresholds
         # save drug infusion stop
-        for name, prev, now in zip(
-            ("Propofol", "Remifentanil", "Norepinephrine"), prev_rates, rates
+        stop_treshold_rates = (
+            units.mgkgh_to_mgs(0.2, pat_weight),
+            units.gamma_to_mcgs(0.01, pat_weight),
+            units.gamma_to_mcgs(0.01, pat_weight),
+        )
+        for name, prev, now, tresh in zip(
+            ("Propofol", "Remifentanil", "Norepinephrine"),
+            prev_rates,
+            rates,
+            stop_treshold_rates,
         ):
-            if prev > 0.1 and now <= 0.1:
+            if prev > tresh and now <= tresh:
                 self.events[self.time].append(f"{name} stopped")
 
         ppf_rate, rftn_rate, nore_rate = rates
@@ -538,7 +612,7 @@ class AReSEnv(gym.Env):
             ppf_bolus_mgs = ppf_rate - ppf_mgs_treshold
             ppf_bolus_mg = ppf_bolus_mgs * self.t_s
             self.events[self.time].append(
-                f"Bolus propofol above {ppf_mgkgh_treshold} mg/kg/h: {ppf_bolus_mg} mg"
+                f"Bolus propofol above {ppf_mgkgh_treshold} mg/kg/h: {ppf_bolus_mg:.2f} mg"
             )
 
         # save remifentanil bolus in events
@@ -548,17 +622,15 @@ class AReSEnv(gym.Env):
             rftn_bolus_mcgs = rftn_rate - rftn_mcgs_treshold
             rftn_bolus_mcg = rftn_bolus_mcgs * self.t_s
             self.events[self.time].append(
-                f"Bolus remifentanil above {rftn_gamma_treshold} mcg/kg/min: {rftn_bolus_mcg} mcg"
+                f"Bolus remifentanil above {rftn_gamma_treshold} mcg/kg/min: {rftn_bolus_mcg:.2f} mcg"
             )
 
         # save high norepinephrine in events
-        # save remifentanil bolus in events
         nore_gamma = units.mcgs_to_gamma(nore_rate, pat_weight)
-        if nore_rate > nore_gamma_treshold:
-            nore_mcgs_treshold = units.gamma_to_mcgs(nore_gamma_treshold, pat_weight)
-            nore_diff = nore_gamma - nore_mcgs_treshold
+        if nore_gamma > nore_gamma_treshold:
+            nore_diff = nore_gamma - nore_gamma_treshold
             self.events[self.time].append(
-                f"Norepinephrine above {nore_gamma_treshold} mcg/kg/min: {nore_diff} gamma"
+                f"Norepinephrine above {nore_gamma_treshold} mcg/kg/min: {nore_diff:.2f} gamma"
             )
 
     def _log_output_events(self, pat_current, pat_prev):
@@ -570,23 +642,33 @@ class AReSEnv(gym.Env):
         if map_now < 45:
             self.events[self.time].append("MAP below 45!")
 
-        # severe hypotension
+        # severe bradycardia
         if hr_now < 30:
             self.events[self.time].append("HR below 30!")
+
+        # severe hypotension
+        if map_now > 150:
+            self.events[self.time].append("MAP above 150!")
+
+        # severe bradycardia
+        if hr_now > 150:
+            self.events[self.time].append("HR above 150!")
 
         # anesthesia too deep
         if bis_now < 20 or wav_now < 20:
             self.events[self.time].append("Anesthesia too deep!")
 
+        almost_awake = 75
         # awareness during surgery
-        if phase == "surgery" and (bis_now >= 80 or wav_now >= 80):
+        if phase == "surgery" and (bis_now >= almost_awake or wav_now >= almost_awake):
             self.events[self.time].append("Caveat awareness!")
 
         # waking up after surgery
         if phase == "emergence" and (
-            (bis_now >= 80 and bis_prev < 80) or (wav_now >= 80 and wav_prev < 80)
+            (bis_now >= almost_awake and bis_prev < almost_awake)
+            or (wav_now >= almost_awake and wav_prev < almost_awake)
         ):
-            self.events[self.time].append("Awaking during emergence")
+            self.events[self.time].append("Awaking during emergence...")
 
     def _get_average_drugs(self):
         return self.cumulative_doses / self.time
@@ -605,11 +687,78 @@ class AReSEnv(gym.Env):
             return True, True, "severe_hypertension"
         if hr < 30.0:
             return True, True, "severe_bradycardia"
-        if hr > 180.0:
+        if hr > 150.0:
             return True, True, "severe_tachycardia"
 
         # successful emergence termination
         if phase == "emergence" and (bis >= 80 and wav >= 80):
-            return True, False, "succesfully_awake"
+            self._awake_streak += 1
+            # only succesfully awake if sustained high bis and wav
+            if self._awake_streak >= self.emergence_awake_steps:
+                return True, False, "awake"
+        else:
+            # reset if asleep again
+            self._awake_streak = 0
 
         return False, False, None
+
+    def _latest_event(self) -> tuple[int, list[str]] | None:
+        if not self.events:
+            return None
+        past_times = [t for t in self.events if t <= self.time]
+        if not past_times:
+            return None
+        latest_t = max(past_times)
+        msgs = self.events[latest_t]
+
+        # messages are a list
+        return (latest_t, msgs) if msgs else None
+
+    def _format_telemetry_line(self) -> str:
+        phase = self._get_phase()
+        bis, wav, map_val, hr = self._read_patient_state()
+        if self.render_observed:
+            bis, wav, map_val, hr = self._state_value_to_real_value(
+                self._patient_current
+            )
+        ppf, rftn, nore = self._action_to_rates(self._agent_action)
+        stamp = units.format_event_time(self.time)
+        return (
+            f"[{stamp} | {phase}] "
+            f"BIS={bis:.0f} WAV={wav:.0f} MAP={map_val:.0f} HR={hr:.0f} | "
+            f"rates=(ppf={ppf:.2f}, rftn={rftn:.2f}, nore={nore:.2f})"
+        )
+
+    def render(self):
+        if self.render_mode is None:
+            return
+
+        if self.render_mode == "human":
+            if self._human_renderer is None:
+                self._human_renderer = LiveHumanRenderer(
+                    speed=self.render_speed, show_observed=self.render_observed
+                )
+            self._human_renderer.update(self, self._state_history, self._rate_history)
+            return
+
+        if self.render_mode == "terminal":
+            telemetry = self._format_telemetry_line()
+            if telemetry and telemetry != self._last_telemetry_line:
+                print(telemetry)
+                self._last_telemetry_line = telemetry
+
+            for t in sorted(self.events):
+                if t > self.time:
+                    continue
+                stamp = units.format_event_time(t)
+                for idx, msg in enumerate(self.events[t]):
+                    key = (t, idx, msg)
+                    if key in self._printed_events:
+                        continue
+                    clean_msg = msg.lower().rstrip("!")
+                    print(f"  {stamp}: {clean_msg}")
+                    self._printed_events.add(key)
+
+    def close(self):
+        # leave the human renderer window open so the user can inspect and close it manually
+        super().close()

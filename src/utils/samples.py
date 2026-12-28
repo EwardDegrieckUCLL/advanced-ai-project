@@ -30,7 +30,7 @@ def merge_events(events1, events2):
 
 
 def sample_time(time, std, rng):
-    return rng.normal(loc=time, std=std)
+    return rng.normal(loc=time, scale=std)
 
 
 def sample_intubation(start_intubation, rng):
@@ -128,7 +128,11 @@ def give_transfusion():
     return VolumeStatus.NORMOVOLEMIA
 
 
-def sample_blood_losses(surgery_start, surgery_duration, rng):
+def _snap(t, step):
+    return int(round(t / step) * step)
+
+
+def sample_blood_losses(surgery_start, surgery_duration, rng, t_s=10):
     surgery_end = surgery_start + surgery_duration
     amount_blood_losses = rng.integers(1, 4)
     volume_status = {}
@@ -152,6 +156,15 @@ def sample_blood_losses(surgery_start, surgery_duration, rng):
 
         blood_loss_start = rng.integers(lower, upper)
         blood_loss_end = rng.integers(blood_loss_start + 1, cursor)
+
+        blood_loss_start = _snap(blood_loss_start, t_s)
+        blood_loss_end = min(
+            _snap(blood_loss_end, t_s), _snap(cursor, t_s) - t_s
+        )  # never reaches cursor
+        blood_loss_end = max(
+            blood_loss_end, blood_loss_start + t_s
+        )  # always after start
+
         cursor = blood_loss_start
 
         volume_status[blood_loss_start] = blood_loss

@@ -28,3 +28,8 @@ def time_to_steps(time, t_s):
 
 def steps_to_time(steps, t_s):
     return int(steps * t_s)
+
+
+def format_event_time(seconds: int) -> str:
+    minutes, rem_seconds = divmod(max(0, int(seconds)), 60)
+    return f"{minutes}min{rem_seconds:02d}"
