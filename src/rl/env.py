@@ -189,13 +189,16 @@ class AReSEnv(gym.Env):
         self._check_ready_to_start()
 
         # intubation
+        intubation_start = self.intubation_start
         intubation, intubation_event = samples.sample_intubation(
-            self.intubation_start, self.rng
+            intubation_start, self.rng
         )
         self.events = samples.merge_events(self.events, intubation_event)
+        intubation_end = intubation_start + intubation[intubation_start][1]
 
         # surgery
         start = samples.sample_time(self.surgery_start, std=30, rng=self.rng)
+        start = max(intubation_end + self.t_s, start)
         self.real_surgery_start = start
         duration = samples.sample_time(self.surgery_duration, std=180, rng=self.rng)
         self.real_surgery_end = start + duration
@@ -209,6 +212,9 @@ class AReSEnv(gym.Env):
         return stimuli
 
     def _build_blood_losses(self):
+        if self.real_surgery_start is None or self.real_surgery_end is None:
+            raise ValueError("No surgery generated yet!")
+
         self._check_ready_to_start()
 
         real_start = self.real_surgery_start
@@ -309,7 +315,7 @@ class AReSEnv(gym.Env):
         self.events[self.real_surgeon_warning].append("Surgeon announces end")
 
         self.simulation_time = int(
-            self.real_surgery_end + 20 * 60
+            self.real_surgery_end + 20 * 60  # type: ignore
         )  # allow up to 20 minutes of time for emergence
         self.simulation_time -= (
             self.simulation_time % self.t_s
@@ -379,6 +385,9 @@ class AReSEnv(gym.Env):
         return np.float32(0.5 + 0.5 * np.tanh(delta * slope))
 
     def _get_warning_values(self):
+        if self.real_surgeon_warning is None:
+            raise ValueError("No surgeon warning generated yet!")
+
         # end of surgery warning not given
         if self.time < self.real_surgeon_warning:
             end_warning = -1
@@ -421,7 +430,7 @@ class AReSEnv(gym.Env):
         info["phase"] = self._get_phase()
 
         # drug doses
-        pat_weight = self.patient_data[1]
+        pat_weight = self.patient_data[1]  # type: ignore
         rates = self._action_to_rates(self._agent_action)
         ppf, rftn, nore = rates
         info["drug_rates"] = {
@@ -483,6 +492,9 @@ class AReSEnv(gym.Env):
         return ppf_rate, rftn_rate, nore_rate
 
     def _get_phase(self):
+        if self.real_surgery_end is None:
+            raise ValueError("No surgery generated yet!")
+
         # surgery phase indicates reward for depth of anesthesia, which should indeed start after intubation already
         if self.time < self.intubation_start:
             return "induction"
@@ -507,7 +519,7 @@ class AReSEnv(gym.Env):
         raw_output_prev = self._read_patient_state()
 
         # perform action
-        self.sim.one_step_simulation(u_prop=ppf, u_remi=rftn, u_nore=nore, u_rocu=0)
+        self.sim.one_step_simulation(u_prop=ppf, u_remi=rftn, u_nore=nore, u_rocu=0)  # type: ignore
 
         # update observation space
         self._agent_action = action.copy()
@@ -575,11 +587,11 @@ class AReSEnv(gym.Env):
             raw_output, phase
         )
         if terminated:
-            steps_left = units.time_to_steps(self.simulation_time - self.time, self.t_s)
+            steps_left = units.time_to_steps(self.simulation_time - self.time, self.t_s)  # type: ignore
             reward += reward_module.terminal_reward(steps_left, terminated_early, phase)
 
         # check truncation condition
-        truncated = self.time >= self.simulation_time
+        truncated = self.time >= self.simulation_time  # type: ignore
 
         info = self._get_info()
         if terminated or truncated:
