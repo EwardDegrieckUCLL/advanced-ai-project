@@ -26,6 +26,7 @@ class AReSEnv(gym.Env):
         self,
         t_s=10,  # seconds
         patient_data: list[int] | None = None,  # list; height, weight, age, sex, BMI
+        variability_seed=42,  # PD, PK randomness
         intubation_start=180,  # seconds after sim start
         surgery_start=360,  # seconds after sim start
         surgery_duration=35 * 60,  # seconds
@@ -55,6 +56,7 @@ class AReSEnv(gym.Env):
         # patient
         self._fixed_patient_data = patient_data
         self.patient_data = patient_data
+        self.variability_seed = variability_seed
 
         # operation
         self.intubation_start = intubation_start
@@ -317,6 +319,10 @@ class AReSEnv(gym.Env):
         if self._fixed_patient_data is None:
             self.patient_data = samples.sample_demographics(self.rng)
         self._patient_characteristics = np.asarray(self.patient_data, dtype=np.float32)
+        if self.variability_seed:
+            variability_seed = self.variability_seed
+        else:
+            variability_seed = int(self.rng.integers(2**31))
 
         # build simulator
         self.sim = Simulator.create(SimulatorMode.INFUSION)
@@ -329,7 +335,7 @@ class AReSEnv(gym.Env):
             stimuli=stimuli,
             seed_disturbance=int(self.rng.integers(2**31)),
             volume_status=volume_status,
-            seed_variability=int(self.rng.integers(2**31)),
+            seed_variability=variability_seed,
         )
 
         # reset observation space

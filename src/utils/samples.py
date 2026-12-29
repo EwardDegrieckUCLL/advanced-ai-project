@@ -2,6 +2,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from AReS import DisturbanceType, VolumeStatus
+import itertools
 
 
 # AReS
@@ -56,7 +57,13 @@ def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
     cursor = surgery_end
 
     for i in range(amount_incisions):
-        suture_duration = rng.integers(2 * 60, 4 * 60)  # between 2 and 4 min
+        suture_duration = rng.integers(1 * 60, 4 * 60)  # between 1 and 4 min
+        incision_duration = rng.integers(30, 3 * 60)  # incision between 0.5 and 3 min
+
+        # need room for suture + incision + at least 60 s of manipulation
+        if i > 0 and cursor - surgery_start < suture_duration + incision_duration + 60:
+            break
+
         suture_severity = [
             rng.integers(2, 8),  # DoH
             rng.integers(2, 12),  # HR
@@ -72,7 +79,6 @@ def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
 
         cursor = suture_start
 
-        incision_duration = rng.integers(30, 3 * 60)  # incision between 0.5 and 3 min
         incision_severity = [
             rng.integers(10, 25),
             rng.integers(15, 30),
@@ -93,8 +99,8 @@ def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
             manipulation_duration = cursor - manipulation_start
         else:
             remainder_duration = cursor - surgery_start - incision_duration
-            manipulation_duration = min(
-                rng.integers(5 * 60, 15 * 60), 0.6 * remainder_duration
+            manipulation_duration = int(
+                min(rng.integers(5 * 60, 15 * 60), 0.6 * remainder_duration)
             )  # max 15 min, or max 60% of remainder time
             manipulation_start = cursor - manipulation_duration
             incision_start = manipulation_start - incision_duration
@@ -110,6 +116,13 @@ def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
             DisturbanceType.SKIN_MANIPULATION,
             manipulation_duration,
             manipulation_severity,
+        )
+
+    # safety check for overlap
+    items = sorted(stimuli.items())
+    for (s1, v1), (s2, v2) in itertools.pairwise(items):
+        assert s1 + v1[1] <= s2, (
+            f"overlap: {s1} {v1[0]} dur={v1[1]} vs next {s2} {v2[0]}"
         )
 
     return stimuli, surgery_events

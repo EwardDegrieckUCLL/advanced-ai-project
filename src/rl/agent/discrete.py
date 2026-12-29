@@ -1,15 +1,16 @@
 """Discrete action wrapper for AReSEnv: action space -> Discrete()."""
 
+import itertools
+
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
-import itertools
 
 from src.utils import units
 
 # dose levels in clinical units (index 0 = drug off)
 PPF_LEVELS = (0.0, 4.0, 8.0, 12.0, 500.0)  # (off, 3 rates, bolus) propofol, mg/kg/h
-RFTN_LEVELS = (0.0, 0.1, 0.2, 100.0)  # (off, 2 rates, bolus) remifentanil, mcg/kg/min
+RFTN_LEVELS = (0.0, 0.1, 0.2, 75.0)  # (off, 2 rates, bolus) remifentanil, mcg/kg/min
 NORE_LEVELS = (0.0, 0.05, 0.10, 0.15, 0.2)  # (off, 4 rates) norepinephrine, mcg/kg/min
 
 
