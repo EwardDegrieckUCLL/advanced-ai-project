@@ -268,6 +268,9 @@ class AReSEnv(gym.Env):
         return (value * OUTPUT_STD) + OUTPUT_MEAN
 
     def reset(self, *, seed: int | None = None, options=None):
+        # constructor seed (debug mode): every episode starts from the same seed
+        seed = seed if seed is not None else self.random_seed
+
         super().reset(seed=seed)
 
         # initialize rng
