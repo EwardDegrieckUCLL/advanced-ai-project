@@ -12,6 +12,10 @@ from src.utils.units import format_event_time, mcgs_to_gamma, mgs_to_mgkgh
 # frequent events (alarms, drug changes): listed in the text panel, but no vertical
 # marker on the plots, otherwise the number of lines explodes
 _NO_MARKER_WORDS = ("bolus", "stopped", "above", "below", "too deep", "caveat")
+_PHASE_WORDS = ("intubation", "incision 1", "surgery done")
+
+# get visual of the target areas
+_TARGET_BANDS = {"bis": (40, 60), "wav": (40, 60), "map": (65, 90), "hr": (50, 95)}
 
 # (key, y-label, color, y-limits); None as upper limit = scaled to the data
 _OUTPUT_PANELS = [
@@ -160,10 +164,8 @@ class LiveHumanRenderer:
             ax.spines[["top", "right"]].set_visible(False)
             ax.grid(axis="y", color="0.9")
             ax.tick_params(labelbottom=False)
-            if key in ("bis", "wav"):
-                ax.axhspan(40, 60, color="0.93", zorder=0)  # target range
-            elif key == "map":
-                ax.axhline(65, color="0.4", ls="--", lw=1)  # hypotension limit
+            if key in _TARGET_BANDS:
+                ax.axhspan(*_TARGET_BANDS[key], color="0.93", zorder=0)  # target range
             self.axes[key] = ax
         ax.tick_params(labelbottom=True)  # time labels on the bottom panel only
         ax.set_xlabel("Time (min)")
@@ -313,9 +315,17 @@ class LiveHumanRenderer:
             recent += [(t, m) for m in msgs]  # original message text
             if t not in self._drawn_event_times:
                 self._drawn_event_times.add(t)
-                if not any(w in m.lower() for m in msgs for w in _NO_MARKER_WORDS):
+                low = [m.lower() for m in msgs]
+                is_phase = any(w in m for m in low for w in _PHASE_WORDS)
+                if is_phase:
+                    style = {"color": "black", "ls": "-", "lw": 1.5}
+                elif not any(w in m for m in low for w in _NO_MARKER_WORDS):
+                    style = {"color": "0.6", "ls": "--", "lw": 1}
+                else:
+                    style = None
+                if style:
                     for ax in self.axes.values():
-                        ax.axvline(t / 60.0, color="0.6", ls="--", lw=1)
+                        ax.axvline(t / 60.0, **style)
 
         shown = tuple(recent[-self.max_messages :])
         if shown != self._last_event_sig:

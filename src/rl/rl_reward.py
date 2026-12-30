@@ -10,7 +10,7 @@ LIMITS = {
         "bis": (40.0, 60.0, 0.0, 100.0),
         "wav": (40.0, 60.0, 0.0, 100.0),
     },
-    "vitals": {"map": (65.0, 95.0, 40.0, 150.0), "hr": (40.0, 110.0, 30.0, 150.0)},
+    "vitals": {"map": (65.0, 85.0, 40.0, 150.0), "hr": (40.0, 90.0, 30.0, 150.0)},
 }
 
 # Default relative weights for drug usage penalties
@@ -20,8 +20,10 @@ DEFAULT_DRUG_COSTS = {
     "norepinephrine": 0.3,
 }
 
+DEPTH_WEIGHT = {"induction": 0.5, "surgery": 3.0}
 
-def band_reward(value, band_limits, penalty=5.0, min_reward=-5.0):
+
+def band_reward(value, band_limits, penalty=2.0, min_reward=-1):
     """Return +1 inside [low, high], decaying outside and clamped to min_reward."""
     low, high, floor, ceiling = band_limits
 
@@ -64,17 +66,10 @@ def step_reward(
         reward += band_reward(state[name], vital_limits[name])
 
     # phase-specific anesthesia depth and emergence shaping
-    if phase == "induction":
-        induction_limits = limits[phase]
-        # lighter, wider target band so the agent is guided down without over-penalizing early steps
-        for name in induction_limits:
-            reward += 0.5 * band_reward(state[name], induction_limits[name])
-
-    elif phase == "surgery":
-        # strict surgical depth band to avoid awareness and oversedation
-        surgery_limits = limits[phase]
-        for name in surgery_limits:
-            reward += band_reward(state[name], surgery_limits[name])
+    if phase in ("induction", "surgery"):
+        weight = DEPTH_WEIGHT[phase]
+        for name in limits[phase]:
+            reward += weight * band_reward(state[name], limits[phase][name])
     else:
         # bounded emergence term so awakening doesn't drown out vitals or drug costs
         emergence_score = 0.05 * ((bis - 80.0) + (wav - 80.0))
@@ -97,9 +92,10 @@ def terminal_reward(steps_left, failed: bool, phase: str):
 
     The size grows with the steps left, so failing early is worse and succeeding early is better.
     """
-    magnitude = 15.0 + 0.5 * steps_left
+
     if failed:
-        return -magnitude
+        return -(100.0 + 10.0 * steps_left)
+
     if phase != "emergence":
         raise ValueError("Success termination is only allowed during emergence.")
-    return magnitude
+    return 15.0 + 5.0 * steps_left

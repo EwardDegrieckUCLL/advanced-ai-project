@@ -1,8 +1,8 @@
+import itertools
 from collections import defaultdict
 from dataclasses import dataclass
 
 from AReS import DisturbanceType, VolumeStatus
-import itertools
 
 
 # AReS
@@ -61,7 +61,7 @@ def sample_surgical_stimuli(surgery_start, surgery_duration, rng):
         incision_duration = rng.integers(30, 3 * 60)  # incision between 0.5 and 3 min
 
         # need room for suture + incision + at least 60 s of manipulation
-        if i > 0 and cursor - surgery_start < suture_duration + incision_duration + 60:
+        if cursor - surgery_start < suture_duration + incision_duration + 60:
             break
 
         suture_severity = [

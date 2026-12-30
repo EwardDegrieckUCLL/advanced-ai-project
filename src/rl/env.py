@@ -2,7 +2,7 @@ from collections import defaultdict
 
 import gymnasium as gym
 import numpy as np
-from AReS import DoHMeasure, Interaction, Simulator, SimulatorMode
+from AReS import DoHMeasure, Interaction, Simulator, SimulatorMode, VolumeStatus
 from gymnasium import spaces
 
 from src.rl import rl_reward as reward_module
@@ -35,10 +35,11 @@ class AReSEnv(gym.Env):
         rftn_gamma_threshold=0.3,  # mcg/kg/min, max standard rate
         nore_gamma_threshold=0.2,  # mcg/kg/min
         nore_gamma_max=0.3,  # mcg/kg/min
-        surgeon_warning_time=180,  # seconds
+        surgeon_warning_time=8 * 60,  # seconds
         surgeon_warning_error=120,  # seconds
-        warning_memory_span=15 * 60,  # seconds
+        warning_memory_span=20 * 60,  # seconds
         emergence_awake_steps=6,  # steps
+        blood_loss_enabled: bool = True,
         render_mode: str | None = None,
         render_speed: float = 60.0,  # multiplier
         render_observed: bool = True,
@@ -63,6 +64,8 @@ class AReSEnv(gym.Env):
         self.real_surgery_start = None
         self.surgery_duration = surgery_duration
         self.real_surgery_end = None
+        self._blood_loss_enabled = blood_loss_enabled
+        self._volume_status = None
 
         # simulator
         self.sim = None
@@ -84,7 +87,7 @@ class AReSEnv(gym.Env):
         self._patient_initial = np.zeros(4, dtype=np.float32)
         self._patient_current = np.zeros(4, dtype=np.float32)
         self._patient_characteristics = np.zeros(5, dtype=np.float32)
-        self._warning_values = np.array([0, 0, -1], dtype=np.float32)
+        self._warning_values = np.array([0, 0, 0, -1], dtype=np.float32)
 
         # surgeon warning (at least what he promised to do)
         self.surgeon_warning_time = surgeon_warning_time
@@ -125,10 +128,11 @@ class AReSEnv(gym.Env):
         # + initial patient state (4)
         # + current patient state (4)
         # + patient characteristics (5)
-        # + time to expected intubation and surgery start (2)
-        # + time to expected surgery end (1), unkown beforehand
+        # + time to expected intubation, surgery start and surgery end (3)
+        # + time to announced end of surgery (1), unknown beforehand
         # + current phase (1)
-        # = 20 dimensional vector
+        # + bleeding phase (1)
+        # = 22 dimensional vector
         pat_state_low = np.full(4, -1e4, dtype=np.float32)  # -inf
         pat_state_high = np.full(4, 1e4, dtype=np.float32)  # +inf
         pat_state = spaces.Box(
@@ -167,11 +171,12 @@ class AReSEnv(gym.Env):
                     dtype=np.float32,
                 ),
                 "warning_values": spaces.Box(
-                    low=-1, high=1, shape=(3,), dtype=np.float32
+                    low=-1.0, high=1.0, shape=(4,), dtype=np.float32
                 ),  # scale 0 to 1, 0.5: moment of event, -1: unknown yet
                 "current_phase": spaces.Discrete(
                     3
                 ),  # 0: induction, 1: surgery, 2: emergence
+                "bleeding": spaces.Discrete(2),  # 0: normovolemia, 1: hypovolemia
             }
         )
 
@@ -205,7 +210,7 @@ class AReSEnv(gym.Env):
         stimuli = intubation | surgery
         return stimuli
 
-    def _build_blood_losses(self):
+    def _build_blood_losses(self, enabled: bool = True):
         if self.real_surgery_start is None or self.real_surgery_end is None:
             raise ValueError("No surgery generated yet!")
 
@@ -217,6 +222,8 @@ class AReSEnv(gym.Env):
         volume_status, volume_events = samples.sample_blood_losses(
             real_start, real_duration, self.rng, t_s=self.t_s
         )
+        if not enabled:
+            return None
         self.events = samples.merge_events(self.events, volume_events)
 
         return volume_status
@@ -304,7 +311,8 @@ class AReSEnv(gym.Env):
 
         # build events
         stimuli = self._build_stimuli()
-        volume_status = self._build_blood_losses()
+        volume_status = self._build_blood_losses(enabled=self._blood_loss_enabled)
+        self._volume_status = volume_status
 
         self.real_surgeon_warning = self._generate_real_warning_time()
         self.events[self.real_surgeon_warning].append("Surgeon announces end")
@@ -341,7 +349,7 @@ class AReSEnv(gym.Env):
 
         # reset observation space
         self._patient_initial = self._get_current_state_values()
-        self._patient_current = self._get_current_state_values()
+        self._patient_current = self._patient_initial.copy()
         self._warning_values = self._get_warning_values()
 
         # get observation and info
@@ -372,12 +380,9 @@ class AReSEnv(gym.Env):
         if span <= 0:
             raise ValueError("Memory span must be positive!")
 
-        # 0.5 at event, 0 if ahead, 1 after
+        # 1 well before the event, 0.5 at the event, 0 well after
         delta = (time_event - self.time) / span
-
-        # higher slop gives more effect on proximity to event
-        slope = 3
-        return np.float32(0.5 + 0.5 * np.tanh(delta * slope))
+        return np.float32(0.5 + 0.5 * np.tanh(delta))
 
     def _get_warning_values(self):
         if self.real_surgeon_warning is None:
@@ -397,6 +402,7 @@ class AReSEnv(gym.Env):
             [
                 self._get_warning_value(self.intubation_start),
                 self._get_warning_value(self.surgery_start),
+                self._get_warning_value(self.surgery_start + self.surgery_duration),
                 end_warning,
             ],
             dtype=np.float32,
@@ -410,6 +416,7 @@ class AReSEnv(gym.Env):
             "patient_characteristics": self._patient_characteristics.copy(),
             "warning_values": self._warning_values.copy(),
             "current_phase": self._phase_index(),
+            "bleeding": self._bleeding_index(),
         }
 
     def _get_info(self):
@@ -452,14 +459,14 @@ class AReSEnv(gym.Env):
             }
 
         # patient state
-
         info["patient_state"] = self._read_patient_state()
 
         # warning times
-        intubation_val, start_surgery, end_surgery = self._warning_values
+        intubation_val, start_surgery, expected_end, end_surgery = self._warning_values
         info["warning_times"] = {
             "intubation": self._warning_value_to_time(intubation_val),
             "start_surgery": self._warning_value_to_time(start_surgery),
+            "expected_end": self._warning_value_to_time(expected_end),
             "end_surgery": self._warning_value_to_time(end_surgery),
         }
 
@@ -469,7 +476,7 @@ class AReSEnv(gym.Env):
         if value == -1:
             return None
         clipped = float(np.clip(value, 1e-6, 1.0 - 1e-6))
-        delta = np.arctanh(2.0 * clipped - 1.0) / 3.0
+        delta = np.arctanh(2.0 * clipped - 1.0)
         return self.time + delta * self.warning_memory_span
 
     def _action_to_rates(self, action):
@@ -498,6 +505,19 @@ class AReSEnv(gym.Env):
 
     def _get_phase(self):
         return PHASES[self._phase_index()]
+
+    def _bleeding_index(self):
+        """1 if bleeding, 0 if normovolemia."""
+        if self._volume_status is None:
+            return 0
+
+        prev_times = [t for t in self._volume_status if t <= self.time]
+        if not prev_times:
+            return 0
+
+        return int(
+            self._volume_status[max(prev_times)] is not VolumeStatus.NORMOVOLEMIA
+        )
 
     def step(self, action):
         # get previous rates
