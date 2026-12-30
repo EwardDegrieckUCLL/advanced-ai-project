@@ -9,14 +9,13 @@ from src.rl import rl_reward as reward_module
 from src.rl.render_tool import LiveHumanRenderer
 from src.utils import samples, units
 
-# age, weight, height
-PAT_MEAN = np.array([45.0, 70.0, 175.0], dtype=np.float32)
-PAT_STD = np.array([20.0, 15.0, 15.0], dtype=np.float32)
-
 # BIS, WAV, MAP, HR
 OUTPUT_MEAN = np.array([50.0, 50.0, 75.0, 70.0], dtype=np.float32)
 OUTPUT_STD = np.array([20.0, 20.0, 15.0, 15.0], dtype=np.float32)
 NOISE_STD = {"bis": 2.0, "wav": 2.0, "map": 3.0, "hr": 1.0}
+
+# phases
+PHASES = ("induction", "surgery", "emergence")
 
 
 class AReSEnv(gym.Env):
@@ -31,10 +30,10 @@ class AReSEnv(gym.Env):
         surgery_start=360,  # seconds after sim start
         surgery_duration=35 * 60,  # seconds
         ppf_rate_max=20,  # mg/s, max rate incl. bolus
-        ppf_mgkgh_treshold=15,  # mg/kg/h, max standard rate
+        ppf_mgkgh_threshold=15,  # mg/kg/h, max standard rate
         rftn_rate_max=10,  # mcg/s, max rate incl. bolus
-        rftn_gamma_treshold=0.3,  # mcg/kg/min, max standard rate
-        nore_gamma_treshold=0.2,  # mcg/kg/min
+        rftn_gamma_threshold=0.3,  # mcg/kg/min, max standard rate
+        nore_gamma_threshold=0.2,  # mcg/kg/min
         nore_gamma_max=0.3,  # mcg/kg/min
         surgeon_warning_time=180,  # seconds
         surgeon_warning_error=120,  # seconds
@@ -71,20 +70,20 @@ class AReSEnv(gym.Env):
 
         # drug rates
         self.ppf_rate_max = ppf_rate_max
-        self.ppf_mgkgh_treshold = ppf_mgkgh_treshold
+        self.ppf_mgkgh_threshold = ppf_mgkgh_threshold
         self.rftn_rate_max = rftn_rate_max
-        self.rftn_gamma_treshold = rftn_gamma_treshold
+        self.rftn_gamma_threshold = rftn_gamma_threshold
         self.nore_gamma_max = nore_gamma_max
-        self.nore_gamma_treshold = nore_gamma_treshold
+        self.nore_gamma_threshold = nore_gamma_threshold
 
         # total (cumulative) doses
         self.cumulative_doses = np.zeros(3)
 
         # initialize agent and environment variables
-        self._agent_action = np.array(np.zeros(3), dtype=np.float32)
-        self._patient_initial = np.array(np.zeros(4), dtype=np.float32)
-        self._patient_current = np.array(np.zeros(4), dtype=np.float32)
-        self._patient_characteristics = np.array(np.zeros(5), dtype=np.float32)
+        self._agent_action = np.zeros(3, dtype=np.float32)
+        self._patient_initial = np.zeros(4, dtype=np.float32)
+        self._patient_current = np.zeros(4, dtype=np.float32)
+        self._patient_characteristics = np.zeros(5, dtype=np.float32)
         self._warning_values = np.array([0, 0, -1], dtype=np.float32)
 
         # surgeon warning (at least what he promised to do)
@@ -125,19 +124,17 @@ class AReSEnv(gym.Env):
         # current drug rates (3)
         # + initial patient state (4)
         # + current patient state (4)
-        # + patient parameters (5)
+        # + patient characteristics (5)
         # + time to expected intubation and surgery start (2)
         # + time to expected surgery end (1), unkown beforehand
-        # = 14D vector
-        current_action = spaces.Box(low=0.0, high=1.0, shape=(3,), dtype=np.float32)
+        # + current phase (1)
+        # = 20 dimensional vector
         pat_state_low = np.full(4, -1e4, dtype=np.float32)  # -inf
         pat_state_high = np.full(4, 1e4, dtype=np.float32)  # +inf
-        pat_state_initial = spaces.Box(
+        pat_state = spaces.Box(
             low=pat_state_low, high=pat_state_high, shape=(4,), dtype=np.float32
         )
-        pat_state_current = spaces.Box(
-            low=pat_state_low, high=pat_state_high, shape=(4,), dtype=np.float32
-        )
+
         pat_char_low = np.array(
             [
                 130.0,  # height
@@ -158,22 +155,23 @@ class AReSEnv(gym.Env):
             ],
             dtype=np.float32,
         )
-        pat_characteristics = spaces.Box(
-            low=pat_char_low,
-            high=pat_char_high,
-            shape=(5,),
-            dtype=np.float32,
-        )
-        warning_values = spaces.Box(
-            low=-1, high=1, shape=(3,), dtype=np.float32
-        )  # scale 0 to 1, 0.5: moment of event, -1: unknown yet
+
         self.observation_space = spaces.Dict(
             {
-                "agent": current_action,
-                "patient_initial": pat_state_initial,
-                "patient_current": pat_state_current,
-                "patient_characteristics": pat_characteristics,
-                "warning_values": warning_values,
+                "agent": spaces.Box(low=0.0, high=1.0, shape=(3,), dtype=np.float32),
+                "patient_initial": pat_state,
+                "patient_current": pat_state,
+                "patient_characteristics": spaces.Box(
+                    low=pat_char_low,
+                    high=pat_char_high,
+                    dtype=np.float32,
+                ),
+                "warning_values": spaces.Box(
+                    low=-1, high=1, shape=(3,), dtype=np.float32
+                ),  # scale 0 to 1, 0.5: moment of event, -1: unknown yet
+                "current_phase": spaces.Discrete(
+                    3
+                ),  # 0: induction, 1: surgery, 2: emergence
             }
         )
 
@@ -216,9 +214,6 @@ class AReSEnv(gym.Env):
         real_start = self.real_surgery_start
         real_duration = self.real_surgery_end - self.real_surgery_start
 
-        if real_start is None or real_duration is None:
-            raise ValueError("Surgery not generated yet!")
-
         volume_status, volume_events = samples.sample_blood_losses(
             real_start, real_duration, self.rng, t_s=self.t_s
         )
@@ -256,6 +251,11 @@ class AReSEnv(gym.Env):
         # standard scale, for mean and std values, please see global variables
         return (raw - OUTPUT_MEAN) / OUTPUT_STD
 
+    def _patient_weight(self):
+        if self.patient_data is None:
+            raise ValueError("There is no patient initialized!")
+        return float(self.patient_data[1])
+
     def _add_noise(self, state):
         """Add Gaussian measurement noise to [BIS, WAV, MAP, HR]."""
         bis, wav, map_value, hr = state
@@ -292,7 +292,7 @@ class AReSEnv(gym.Env):
         self._awake_streak = 0
 
         # reset agent actions
-        self._agent_action = np.array(np.zeros(3), dtype=np.float32)
+        self._agent_action = np.zeros(3, dtype=np.float32)
 
         # rendering
         self._state_history.clear()
@@ -409,6 +409,7 @@ class AReSEnv(gym.Env):
             "patient_current": self._patient_current.copy(),
             "patient_characteristics": self._patient_characteristics.copy(),
             "warning_values": self._warning_values.copy(),
+            "current_phase": self._phase_index(),
         }
 
     def _get_info(self):
@@ -425,7 +426,7 @@ class AReSEnv(gym.Env):
         info["phase"] = self._get_phase()
 
         # drug doses
-        pat_weight = self.patient_data[1]  # type: ignore
+        pat_weight = self._patient_weight()
         rates = self._action_to_rates(self._agent_action)
         ppf, rftn, nore = rates
         info["drug_rates"] = {
@@ -473,10 +474,8 @@ class AReSEnv(gym.Env):
 
     def _action_to_rates(self, action):
         a_ppf, a_rftn, a_nore = np.asarray(action, dtype=np.float32)
-        if self.patient_data is None:
-            raise ValueError("There is no patient initialized!")
 
-        pat_weight = self.patient_data[1]
+        pat_weight = self._patient_weight()
 
         ppf_rate = a_ppf * self.ppf_rate_max
         rftn_rate = a_rftn * self.rftn_rate_max
@@ -486,17 +485,19 @@ class AReSEnv(gym.Env):
 
         return ppf_rate, rftn_rate, nore_rate
 
-    def _get_phase(self):
+    def _phase_index(self):
         if self.real_surgery_end is None:
             raise ValueError("No surgery generated yet!")
 
         # surgery phase indicates reward for depth of anesthesia, which should indeed start after intubation already
         if self.time < self.intubation_start:
-            return "induction"
+            return 0
         elif self.time < self.real_surgery_end:
-            return "surgery"
-        else:
-            return "emergence"
+            return 1
+        return 2
+
+    def _get_phase(self):
+        return PHASES[self._phase_index()]
 
     def step(self, action):
         # get previous rates
@@ -516,29 +517,30 @@ class AReSEnv(gym.Env):
         # perform action
         self.sim.one_step_simulation(u_prop=ppf, u_remi=rftn, u_nore=nore, u_rocu=0)  # type: ignore
 
+        # update time
+        self.time += self.t_s
+
         # update observation space
         self._agent_action = action.copy()
         self._patient_current = self._get_current_state_values()
         self._warning_values = self._get_warning_values()
 
-        # update time
-        self.time += self.t_s
-
         # log events
-        tresholds = (
-            self.ppf_mgkgh_treshold,
-            self.rftn_gamma_treshold,
-            self.nore_gamma_treshold,
+        phase = self._get_phase()
+        thresholds = (
+            self.ppf_mgkgh_threshold,
+            self.rftn_gamma_threshold,
+            self.nore_gamma_threshold,
         )
-        pat_weight = self.patient_data[1]  # type: ignore
+        pat_weight = self._patient_weight()
         self._log_drug_events(
             prev_rates,
             new_rates,
             pat_weight,
-            tresholds,
+            thresholds,
         )
         raw_output = self._read_patient_state()
-        self._log_output_events(raw_output, raw_output_prev)
+        self._log_output_events(raw_output, raw_output_prev, phase)
 
         # render
         bis, wav, map_val, hr = raw_output
@@ -552,10 +554,10 @@ class AReSEnv(gym.Env):
                 "WAV": wav,
                 "MAP": map_val,
                 "HR": hr,
-                "BIS_obs": int(obs_bis),
-                "WAV_obs": int(obs_wav),
-                "MAP_obs": int(obs_map),
-                "HR_obs": int(obs_hr),
+                "BIS_obs": round(obs_bis),
+                "WAV_obs": round(obs_wav),
+                "MAP_obs": round(obs_map),
+                "HR_obs": round(obs_hr),
             }
         )
         self._rate_history.append(
@@ -563,17 +565,16 @@ class AReSEnv(gym.Env):
         )
 
         # compute reward
-        ppf_mgkgh_tresh, rftn_gamma_tresh, nore_gamma_tresh = tresholds
-        treshold_rates = (
-            units.mgkgh_to_mgs(ppf_mgkgh_tresh, pat_weight),
-            units.gamma_to_mcgs(rftn_gamma_tresh, pat_weight),
-            units.gamma_to_mcgs(nore_gamma_tresh, pat_weight),
+        ppf_mgkgh_thresh, rftn_gamma_thresh, nore_gamma_thresh = thresholds
+        threshold_rates = (
+            units.mgkgh_to_mgs(ppf_mgkgh_thresh, pat_weight),
+            units.gamma_to_mcgs(rftn_gamma_thresh, pat_weight),
+            units.gamma_to_mcgs(nore_gamma_thresh, pat_weight),
         )
-        phase = self._get_phase()
         reward = reward_module.step_reward(
             raw_output,
             new_rates,
-            treshold_rates,
+            threshold_rates,
             phase,
         )
 
@@ -602,57 +603,56 @@ class AReSEnv(gym.Env):
 
         return self._get_obs(), reward, terminated, truncated, info
 
-    def _log_drug_events(self, prev_rates, rates, pat_weight, tresholds):
-        ppf_mgkgh_treshold, rftn_gamma_treshold, nore_gamma_treshold = tresholds
+    def _log_drug_events(self, prev_rates, rates, pat_weight, thresholds):
+        ppf_mgkgh_threshold, rftn_gamma_threshold, nore_gamma_threshold = thresholds
         # save drug infusion stop
-        stop_treshold_rates = (
+        stop_threshold_rates = (
             units.mgkgh_to_mgs(0.2, pat_weight),
             units.gamma_to_mcgs(0.01, pat_weight),
             units.gamma_to_mcgs(0.01, pat_weight),
         )
-        for name, prev, now, tresh in zip(
+        for name, prev, now, thresh in zip(
             ("Propofol", "Remifentanil", "Norepinephrine"),
             prev_rates,
             rates,
-            stop_treshold_rates,
+            stop_threshold_rates,
         ):
-            if prev > tresh and now <= tresh:
+            if prev > thresh and now <= thresh:
                 self.events[self.time].append(f"{name} stopped")
 
         ppf_rate, rftn_rate, nore_rate = rates
 
         # save propofol bolus in events
         ppf_mgkgh = units.mgs_to_mgkgh(ppf_rate, pat_weight)
-        if ppf_mgkgh > ppf_mgkgh_treshold:
-            ppf_mgs_treshold = units.mgkgh_to_mgs(ppf_mgkgh_treshold, pat_weight)
-            ppf_bolus_mgs = ppf_rate - ppf_mgs_treshold
+        if ppf_mgkgh > ppf_mgkgh_threshold:
+            ppf_mgs_threshold = units.mgkgh_to_mgs(ppf_mgkgh_threshold, pat_weight)
+            ppf_bolus_mgs = ppf_rate - ppf_mgs_threshold
             ppf_bolus_mg = ppf_bolus_mgs * self.t_s
             self.events[self.time].append(
-                f"Bolus propofol above {ppf_mgkgh_treshold} mg/kg/h: {ppf_bolus_mg:.2f} mg"
+                f"Bolus propofol above {ppf_mgkgh_threshold} mg/kg/h: {ppf_bolus_mg:.2f} mg"
             )
 
         # save remifentanil bolus in events
         rftn_gamma = units.mcgs_to_gamma(rftn_rate, pat_weight)
-        if rftn_gamma > rftn_gamma_treshold:
-            rftn_mcgs_treshold = units.gamma_to_mcgs(rftn_gamma_treshold, pat_weight)
-            rftn_bolus_mcgs = rftn_rate - rftn_mcgs_treshold
+        if rftn_gamma > rftn_gamma_threshold:
+            rftn_mcgs_threshold = units.gamma_to_mcgs(rftn_gamma_threshold, pat_weight)
+            rftn_bolus_mcgs = rftn_rate - rftn_mcgs_threshold
             rftn_bolus_mcg = rftn_bolus_mcgs * self.t_s
             self.events[self.time].append(
-                f"Bolus remifentanil above {rftn_gamma_treshold} mcg/kg/min: {rftn_bolus_mcg:.2f} mcg"
+                f"Bolus remifentanil above {rftn_gamma_threshold} mcg/kg/min: {rftn_bolus_mcg:.2f} mcg"
             )
 
         # save high norepinephrine in events
         nore_gamma = units.mcgs_to_gamma(nore_rate, pat_weight)
-        if nore_gamma > nore_gamma_treshold:
-            nore_diff = nore_gamma - nore_gamma_treshold
+        if nore_gamma > nore_gamma_threshold:
+            nore_diff = nore_gamma - nore_gamma_threshold
             self.events[self.time].append(
-                f"Norepinephrine above {nore_gamma_treshold} mcg/kg/min: {nore_diff:.2f} gamma"
+                f"Norepinephrine above {nore_gamma_threshold} mcg/kg/min: {nore_diff:.2f} gamma"
             )
 
-    def _log_output_events(self, pat_current, pat_prev):
+    def _log_output_events(self, pat_current, pat_prev, phase):
         bis_prev, wav_prev, _map_prev, _hr_prev = pat_prev
         bis_now, wav_now, map_now, hr_now = pat_current
-        phase = self._get_phase()
 
         # severe hypotension
         if map_now < 45:
@@ -687,7 +687,9 @@ class AReSEnv(gym.Env):
             self.events[self.time].append("Awaking during emergence...")
 
     def _get_average_drugs(self):
-        return self.cumulative_doses / self.time
+        if self.time > 0:
+            return self.cumulative_doses / self.time
+        return np.zeros(3)
 
     def _check_terminated(self, raw_output, phase) -> tuple[bool, bool, str | None]:
         """If the state is considered to result in potential permanent medical damage, the simulation is ended.
