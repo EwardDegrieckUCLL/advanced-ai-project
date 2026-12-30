@@ -25,7 +25,7 @@ class AReSEnv(gym.Env):
     def __init__(
         self,
         t_s=10,  # seconds
-        patient_data: list[int] | None = None,  # list; height, weight, age, sex, BMI
+        patient_data: list[float] | None = None,  # list; height, weight, age, sex, BMI
         variability_seed=42,  # PD, PK randomness
         intubation_start=180,  # seconds after sim start
         surgery_start=360,  # seconds after sim start
@@ -97,20 +97,16 @@ class AReSEnv(gym.Env):
 
         # termination
         self.emergence_awake_steps = emergence_awake_steps
-        self._awake_streak = None
+        self._awake_streak = 0
 
         # options
         self.render_mode = render_mode
         self.render_speed = render_speed
         self.render_observed = render_observed
-        self._human_renderer = None
-        if self.render_mode == "human":
-            self._human_renderer = LiveHumanRenderer(
-                speed=self.render_speed, show_observed=self.render_observed
-            )
+        self._human_renderer = None  # created by the first render() call
+
         self._state_history: list[dict] = []
         self._rate_history: list[dict] = []
-        self._last_rendered_time: int | None = None
         self._printed_events: set[tuple[int, str]] = set()
         self._last_telemetry_line: str | None = None
 
@@ -299,7 +295,6 @@ class AReSEnv(gym.Env):
         self._agent_action = np.array(np.zeros(3), dtype=np.float32)
 
         # rendering
-        self._last_rendered_event = None
         self._state_history.clear()
         self._rate_history.clear()
         if self._human_renderer is not None:
@@ -535,7 +530,7 @@ class AReSEnv(gym.Env):
             self.rftn_gamma_treshold,
             self.nore_gamma_treshold,
         )
-        pat_weight = self.patient_data[1]
+        pat_weight = self.patient_data[1]  # type: ignore
         self._log_drug_events(
             prev_rates,
             new_rates,
@@ -757,9 +752,10 @@ class AReSEnv(gym.Env):
         if self.render_mode == "human":
             if self._human_renderer is None:
                 self._human_renderer = LiveHumanRenderer(
-                    speed=self.render_speed, show_observed=self.render_observed
+                    speed=self.render_speed,
+                    show_observed=self.render_observed,
                 )
-            self._human_renderer.update(self, self._state_history, self._rate_history)
+            self._human_renderer.update(self)
             return
 
         if self.render_mode == "terminal":
@@ -772,8 +768,8 @@ class AReSEnv(gym.Env):
                 if t > self.time:
                     continue
                 stamp = units.format_event_time(t)
-                for idx, msg in enumerate(self.events[t]):
-                    key = (t, idx, msg)
+                for msg in self.events[t]:
+                    key = (t, msg)
                     if key in self._printed_events:
                         continue
                     clean_msg = msg.lower().rstrip("!")
@@ -781,5 +777,5 @@ class AReSEnv(gym.Env):
                     self._printed_events.add(key)
 
     def close(self):
-        # leave the human renderer window open so the user can inspect and close it manually
+        # the last dashboard frame stays in the notebook cell output
         super().close()

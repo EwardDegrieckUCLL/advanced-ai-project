@@ -31,7 +31,7 @@ def merge_events(events1, events2):
 
 
 def sample_time(time, std, rng):
-    return rng.normal(loc=time, scale=std)
+    return int(rng.normal(loc=time, scale=std))
 
 
 def sample_intubation(start_intubation, rng):
