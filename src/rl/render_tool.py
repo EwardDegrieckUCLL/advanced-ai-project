@@ -6,16 +6,15 @@ import numpy as np
 import pandas as pd
 from IPython.display import clear_output, display
 
+from src.rl import rl_reward
 from src.utils import visualisation
 from src.utils.units import format_event_time, mcgs_to_gamma, mgs_to_mgkgh
+
 
 # frequent events (alarms, drug changes): listed in the text panel, but no vertical
 # marker on the plots, otherwise the number of lines explodes
 _NO_MARKER_WORDS = ("bolus", "stopped", "above", "below", "too deep", "caveat")
 _PHASE_WORDS = ("intubation", "incision 1", "surgery done")
-
-# get visual of the target areas
-_TARGET_BANDS = {"bis": (40, 60), "wav": (40, 60), "map": (65, 90), "hr": (50, 95)}
 
 # (key, y-label, color, y-limits); None as upper limit = scaled to the data
 _OUTPUT_PANELS = [
@@ -164,8 +163,10 @@ class LiveHumanRenderer:
             ax.spines[["top", "right"]].set_visible(False)
             ax.grid(axis="y", color="0.9")
             ax.tick_params(labelbottom=False)
-            if key in _TARGET_BANDS:
-                ax.axhspan(*_TARGET_BANDS[key], color="0.93", zorder=0)  # target range
+            if key in rl_reward.LIMITS:
+                limits = rl_reward.LIMITS[key]
+                targets = (limits[0], limits[1])
+                ax.axhspan(targets, color="0.93", zorder=0)  # target range
             self.axes[key] = ax
         ax.tick_params(labelbottom=True)  # time labels on the bottom panel only
         ax.set_xlabel("Time (min)")
